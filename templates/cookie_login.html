@@ -1,0 +1,545 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <link rel="icon" href="{{ url_for('static', filename='images/favicon.png') }}">
+    <link rel="shortcut icon" href="{{ url_for('static', filename='images/favicon.ico') }}">
+    <title>站点 Cookie 远程登录 - PyYoutubeDL</title>
+    <link rel="stylesheet" href="{{ 'style.css' | versioned }}">
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.0.0/css/all.min.css">
+    <link rel="stylesheet" href="{{ 'refresh.css' | versioned }}">
+    <style>
+        .cookie-page-container {
+            max-width: 1080px !important;
+            width: 96%;
+        }
+        .site-cards-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+            gap: 14px;
+            margin-bottom: 16px;
+        }
+        .cookie-status-card {
+            padding: 16px 18px;
+            border-radius: 14px;
+            border: 1px solid rgba(255, 255, 255, 0.14);
+            background: rgba(15, 23, 42, 0.45);
+            text-align: left;
+            line-height: 1.6;
+            transition: border-color 0.2s ease, box-shadow 0.2s ease;
+        }
+        .cookie-status-card.is-failed {
+            border-color: rgba(239, 68, 68, 0.6);
+            background: rgba(127, 29, 29, 0.25);
+        }
+        .cookie-status-card.is-healthy {
+            border-color: rgba(34, 197, 94, 0.45);
+            background: rgba(20, 83, 45, 0.22);
+        }
+        .cookie-status-card.is-active {
+            box-shadow: 0 0 0 2px rgba(96, 165, 250, 0.65);
+        }
+        .cookie-status-row {
+            display: flex;
+            flex-wrap: wrap;
+            align-items: center;
+            justify-content: space-between;
+            gap: 8px;
+            margin-bottom: 8px;
+        }
+        .site-title {
+            font-size: 1.05rem;
+            font-weight: 700;
+            display: inline-flex;
+            align-items: center;
+            gap: 8px;
+        }
+        .cookie-badge {
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            padding: 3px 10px;
+            border-radius: 999px;
+            font-size: 0.82rem;
+            font-weight: 600;
+        }
+        .cookie-badge.healthy { background: rgba(34, 197, 94, 0.2); color: #86efac; }
+        .cookie-badge.failed { background: rgba(239, 68, 68, 0.22); color: #fca5a5; }
+        .cookie-badge.missing { background: rgba(234, 179, 8, 0.22); color: #fde047; }
+        .site-meta {
+            font-size: 0.86rem;
+            opacity: 0.86;
+            margin-bottom: 10px;
+        }
+        .site-fail-detail {
+            font-size: 0.86rem;
+            color: #fca5a5;
+            margin-bottom: 10px;
+        }
+        .site-card-btn {
+            width: 100%;
+            margin: 0;
+            padding: 9px 14px;
+            font-size: 0.92rem;
+        }
+        .cookie-actions {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 12px;
+            margin: 14px 0;
+        }
+        .cookie-actions .btn {
+            width: auto;
+            min-width: 165px;
+            margin: 0;
+            padding: 10px 16px;
+        }
+        .btn-secondary {
+            background: rgba(148, 163, 184, 0.2) !important;
+            border: 1px solid rgba(148, 163, 184, 0.35) !important;
+        }
+        .btn-success {
+            background: linear-gradient(135deg, #16a34a, #15803d) !important;
+        }
+        .btn-danger {
+            background: linear-gradient(135deg, #dc2626, #b91c1c) !important;
+        }
+        .cookie-tip {
+            font-size: 0.9rem;
+            opacity: 0.88;
+            text-align: left;
+            margin-bottom: 14px;
+            padding: 12px 16px;
+            border-radius: 10px;
+            background: rgba(59, 130, 246, 0.12);
+            border: 1px solid rgba(59, 130, 246, 0.28);
+        }
+        .session-bar {
+            display: flex;
+            flex-wrap: wrap;
+            align-items: center;
+            justify-content: space-between;
+            gap: 10px;
+            padding: 10px 14px;
+            border-radius: 10px;
+            background: rgba(15, 23, 42, 0.55);
+            margin-bottom: 12px;
+            font-size: 0.9rem;
+            text-align: left;
+        }
+        .vnc-wrapper {
+            width: 100%;
+            aspect-ratio: 16 / 10;
+            min-height: 520px;
+            border-radius: 14px;
+            overflow: hidden;
+            border: 1px solid rgba(255, 255, 255, 0.18);
+            background: #0b1120;
+            position: relative;
+        }
+        .vnc-wrapper iframe {
+            width: 100%;
+            height: 100%;
+            border: 0;
+            display: block;
+        }
+        .vnc-placeholder {
+            position: absolute;
+            inset: 0;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            gap: 12px;
+            padding: 24px;
+            text-align: center;
+            color: rgba(226, 232, 240, 0.85);
+        }
+        .status-toast {
+            margin: 12px 0;
+            padding: 12px 16px;
+            border-radius: 10px;
+            text-align: left;
+            font-size: 0.95rem;
+        }
+        .status-toast.info { background: rgba(59, 130, 246, 0.18); border: 1px solid rgba(59, 130, 246, 0.4); }
+        .status-toast.success { background: rgba(34, 197, 94, 0.18); border: 1px solid rgba(34, 197, 94, 0.45); }
+        .status-toast.error { background: rgba(239, 68, 68, 0.2); border: 1px solid rgba(239, 68, 68, 0.45); }
+    </style>
+</head>
+<body class="download-page redesigned-page">
+    <div class="container cookie-page-container">
+        <div class="header">
+            <span class="eyebrow">SITE COOKIES</span>
+            <h1><i class="fas fa-key"></i> 站点 Cookie 远程登录</h1>
+            <p class="subtitle">支持 YouTube 与 Bilibili：按需启动隔离浏览器完成登录，自动合并保存并立即关闭释放资源。</p>
+            <p class="subtitle"><a href="{{ url_for('index') }}" class="oauth-relogin">← 返回下载首页</a></p>
+        </div>
+
+        {% set yt = cookie_status.sites.youtube %}
+        {% set bili = cookie_status.sites.bilibili %}
+        <div class="site-cards-grid">
+            <div id="site-card-youtube" class="cookie-status-card {% if yt.failed %}is-failed{% elif yt.healthy %}is-healthy{% endif %} {% if selected_site == 'youtube' %}is-active{% endif %}">
+                <div class="cookie-status-row">
+                    <span class="site-title"><i class="fab fa-youtube" style="color: #ef4444;"></i> YouTube</span>
+                    <span id="badge-youtube" class="cookie-badge {% if yt.failed %}failed{% elif yt.healthy %}healthy{% else %}missing{% endif %}">
+                        {% if yt.failed %}
+                            <i class="fas fa-exclamation-triangle"></i> 已失效
+                        {% elif yt.healthy %}
+                            <i class="fas fa-check-circle"></i> 正常可用
+                        {% else %}
+                            <i class="fas fa-clock"></i> 未配置
+                        {% endif %}
+                    </span>
+                </div>
+                <div id="meta-youtube" class="site-meta">
+                    {% if yt.updated_at_text %}
+                        最近更新：{{ yt.updated_at_text }}{% if yt.cookie_count %}（共 {{ yt.cookie_count }} 条）{% endif %}
+                    {% else %}
+                        尚未保存 YouTube Cookie
+                    {% endif %}
+                </div>
+                <div id="fail-youtube" class="site-fail-detail" style="{% if not yt.failed %}display:none;{% endif %}">
+                    失效原因：{{ yt.fail_reason }}{% if yt.fail_detected_at_text %}（{{ yt.fail_detected_at_text }}）{% endif %}
+                </div>
+                {% if login_enabled %}
+                <button type="button" class="btn site-card-btn btn-start-site" data-site="youtube">
+                    <i class="fas fa-desktop"></i> 登录 / 更新 YouTube
+                </button>
+                {% endif %}
+            </div>
+
+            <div id="site-card-bilibili" class="cookie-status-card {% if bili.failed %}is-failed{% elif bili.healthy %}is-healthy{% endif %} {% if selected_site == 'bilibili' %}is-active{% endif %}">
+                <div class="cookie-status-row">
+                    <span class="site-title"><i class="fas fa-tv" style="color: #38bdf8;"></i> Bilibili</span>
+                    <span id="badge-bilibili" class="cookie-badge {% if bili.failed %}failed{% elif bili.healthy %}healthy{% else %}missing{% endif %}">
+                        {% if bili.failed %}
+                            <i class="fas fa-exclamation-triangle"></i> 已失效
+                        {% elif bili.healthy %}
+                            <i class="fas fa-check-circle"></i> 正常可用
+                        {% else %}
+                            <i class="fas fa-clock"></i> 未配置
+                        {% endif %}
+                    </span>
+                </div>
+                <div id="meta-bilibili" class="site-meta">
+                    {% if bili.updated_at_text %}
+                        最近更新：{{ bili.updated_at_text }}{% if bili.cookie_count %}（共 {{ bili.cookie_count }} 条）{% endif %}
+                    {% else %}
+                        尚未保存 Bilibili Cookie（登录后可解锁高清与字幕）
+                    {% endif %}
+                </div>
+                <div id="fail-bilibili" class="site-fail-detail" style="{% if not bili.failed %}display:none;{% endif %}">
+                    失效原因：{{ bili.fail_reason }}{% if bili.fail_detected_at_text %}（{{ bili.fail_detected_at_text }}）{% endif %}
+                </div>
+                {% if login_enabled %}
+                <button type="button" class="btn site-card-btn btn-start-site" data-site="bilibili">
+                    <i class="fas fa-qrcode"></i> 登录 / 更新 Bilibili（扫码）
+                </button>
+                {% endif %}
+            </div>
+        </div>
+
+        <div class="cookie-tip">
+            <i class="fas fa-shield-alt"></i>
+            <strong>使用说明：</strong>
+            两个站点的 Cookie 会<strong>自动合并保存，互不覆盖</strong>（更新 Bilibili 不会影响已保存的 YouTube Cookie）。登录完成后后台会<strong>自动抓取保存并关闭浏览器</strong>（切勿点击退出登录）；Bilibili 支持直接用手机 App 扫码登录。单次会话最长保持 {{ session_timeout }} 秒，超时自动回收。
+        </div>
+
+        {% if not login_enabled %}
+        <div class="status-toast error">
+            按需远程登录尚未启用：请在 <code>config.json</code> 中设置 <code>"ENABLE_COOKIE_LOGIN": true</code> 与 <code>COOKIE_LOGIN_SERVICE_URL</code>，并启动 <code>cookie-login</code> 服务。
+        </div>
+        {% else %}
+        <div class="cookie-actions">
+            <button id="btn-capture" type="button" class="btn btn-success" disabled>
+                <i class="fas fa-download"></i> 我已完成登录，立即抓取
+            </button>
+            <button id="btn-stop" type="button" class="btn btn-danger" disabled>
+                <i class="fas fa-power-off"></i> 关闭浏览器
+            </button>
+            <a id="btn-open-new-tab" href="#" target="_blank" rel="noopener" class="btn btn-secondary" style="display: none; text-decoration: none; align-items: center; justify-content: center; gap: 6px;">
+                <i class="fas fa-external-link-alt"></i> 新标签页全屏打开
+            </a>
+        </div>
+
+        <div id="status-toast" class="status-toast info" style="display: none;"></div>
+
+        <div id="session-bar" class="session-bar" style="display: none;">
+            <div>
+                <i class="fas fa-circle" id="session-dot" style="color: #22c55e;"></i>
+                <strong id="session-site-label">YouTube</strong>：
+                <span id="session-state-text">远程浏览器运行中</span>
+                <span id="session-host-text" style="opacity: 0.8; margin-left: 8px;"></span>
+            </div>
+            <div>
+                剩余时间：<strong id="session-countdown">--</strong> 秒
+            </div>
+        </div>
+
+        <div class="vnc-wrapper">
+            <div id="vnc-placeholder" class="vnc-placeholder">
+                <i class="fas fa-globe" style="font-size: 2.6rem; opacity: 0.65;"></i>
+                <div>点击上方任意站点的「登录 / 更新」按钮，将按需拉起隔离的 Chromium 登录窗口。</div>
+                <div style="font-size: 0.85rem; opacity: 0.7;">平时闲置不占用服务器内存；抓取完成后立即自动关闭。</div>
+            </div>
+            <iframe id="vnc-frame" title="站点 Cookie 远程登录画面" style="display: none;" allow="clipboard-read; clipboard-write"></iframe>
+        </div>
+        {% endif %}
+    </div>
+
+    {% if login_enabled %}
+    <script>
+    (function () {
+        const startButtons = Array.from(document.querySelectorAll('.btn-start-site'));
+        const btnCapture = document.getElementById('btn-capture');
+        const btnStop = document.getElementById('btn-stop');
+        const btnOpenNewTab = document.getElementById('btn-open-new-tab');
+        const toast = document.getElementById('status-toast');
+        const sessionBar = document.getElementById('session-bar');
+        const sessionSiteLabel = document.getElementById('session-site-label');
+        const sessionStateText = document.getElementById('session-state-text');
+        const sessionHostText = document.getElementById('session-host-text');
+        const sessionCountdown = document.getElementById('session-countdown');
+        const vncFrame = document.getElementById('vnc-frame');
+        const vncPlaceholder = document.getElementById('vnc-placeholder');
+
+        const SITE_LABELS = { youtube: 'YouTube', bilibili: 'Bilibili' };
+        let pollTimer = null;
+        let currentVncUrl = '';
+        let activeSite = {{ selected_site | tojson }};
+
+        function showToast(text, kind) {
+            toast.textContent = text;
+            toast.className = 'status-toast ' + (kind || 'info');
+            toast.style.display = text ? 'block' : 'none';
+        }
+
+        function setStartButtonsDisabled(disabled, runningSite) {
+            startButtons.forEach(function (btn) {
+                const site = btn.dataset.site;
+                btn.disabled = disabled;
+                if (disabled && site === runningSite) {
+                    btn.innerHTML = '<i class="fas fa-spinner fa-spin"></i> ' + (SITE_LABELS[site] || site) + ' 登录窗口运行中…';
+                } else if (site === 'bilibili') {
+                    btn.innerHTML = '<i class="fas fa-qrcode"></i> 登录 / 更新 Bilibili（扫码）';
+                } else {
+                    btn.innerHTML = '<i class="fas fa-desktop"></i> 登录 / 更新 YouTube';
+                }
+            });
+        }
+
+        function highlightActiveSite(site) {
+            activeSite = site || activeSite;
+            ['youtube', 'bilibili'].forEach(function (id) {
+                const card = document.getElementById('site-card-' + id);
+                if (card) {
+                    card.classList.toggle('is-active', id === activeSite);
+                }
+            });
+        }
+
+        function updateSiteCard(siteId, info) {
+            if (!info) return;
+            const card = document.getElementById('site-card-' + siteId);
+            const badge = document.getElementById('badge-' + siteId);
+            const meta = document.getElementById('meta-' + siteId);
+            const fail = document.getElementById('fail-' + siteId);
+            if (!card || !badge || !meta || !fail) return;
+
+            card.classList.remove('is-failed', 'is-healthy');
+            if (info.failed) {
+                card.classList.add('is-failed');
+                badge.className = 'cookie-badge failed';
+                badge.innerHTML = '<i class="fas fa-exclamation-triangle"></i> 已失效';
+                fail.style.display = 'block';
+                fail.textContent = '失效原因：' + (info.fail_reason || '未知') +
+                    (info.fail_detected_at_text ? '（' + info.fail_detected_at_text + '）' : '');
+            } else if (info.healthy) {
+                card.classList.add('is-healthy');
+                badge.className = 'cookie-badge healthy';
+                badge.innerHTML = '<i class="fas fa-check-circle"></i> 正常可用';
+                fail.style.display = 'none';
+            } else {
+                badge.className = 'cookie-badge missing';
+                badge.innerHTML = '<i class="fas fa-clock"></i> 未配置';
+                fail.style.display = 'none';
+            }
+
+            if (info.updated_at_text) {
+                const countText = info.cookie_count ? '（共 ' + info.cookie_count + ' 条）' : '';
+                meta.textContent = '最近更新：' + info.updated_at_text + countText;
+            }
+        }
+
+        function updateAllSiteCards(cookieStatus) {
+            if (!cookieStatus || !cookieStatus.sites) return;
+            updateSiteCard('youtube', cookieStatus.sites.youtube);
+            updateSiteCard('bilibili', cookieStatus.sites.bilibili);
+        }
+
+        function hideVnc() {
+            currentVncUrl = '';
+            vncFrame.src = 'about:blank';
+            vncFrame.style.display = 'none';
+            vncPlaceholder.style.display = 'flex';
+            btnOpenNewTab.style.display = 'none';
+            sessionBar.style.display = 'none';
+            btnCapture.disabled = true;
+            btnStop.disabled = true;
+        }
+
+        function showVnc(vncUrl) {
+            if (vncUrl && vncUrl !== currentVncUrl) {
+                currentVncUrl = vncUrl;
+                vncFrame.src = vncUrl;
+                btnOpenNewTab.href = vncUrl;
+                btnOpenNewTab.style.display = 'inline-flex';
+            }
+            vncPlaceholder.style.display = 'none';
+            vncFrame.style.display = 'block';
+            sessionBar.style.display = 'flex';
+            btnCapture.disabled = false;
+            btnStop.disabled = false;
+        }
+
+        function stopPolling() {
+            if (pollTimer) {
+                clearInterval(pollTimer);
+                pollTimer = null;
+            }
+        }
+
+        function startPolling() {
+            stopPolling();
+            pollTimer = setInterval(pollSession, 2500);
+        }
+
+        function applySessionState(data) {
+            if (data.cookie_status) {
+                updateAllSiteCards(data.cookie_status);
+            }
+            const site = data.site || activeSite || 'youtube';
+            const siteLabel = data.site_label || SITE_LABELS[site] || site;
+            highlightActiveSite(site);
+
+            const state = data.state || 'idle';
+            if (state === 'running') {
+                setStartButtonsDisabled(true, site);
+                sessionSiteLabel.textContent = siteLabel;
+                sessionCountdown.textContent = String(data.remaining_seconds ?? '--');
+                sessionHostText.textContent = data.current_url_host ? ('当前页面：' + data.current_url_host) : '';
+                sessionStateText.textContent = data.auth_detected
+                    ? '已检测到登录态，正在等待页面跳转并自动抓取…'
+                    : ('等待登录 ' + siteLabel + '…');
+                if (data.vnc_url) {
+                    showVnc(data.vnc_url);
+                } else {
+                    btnCapture.disabled = false;
+                    btnStop.disabled = false;
+                    sessionBar.style.display = 'flex';
+                }
+                return;
+            }
+
+            stopPolling();
+            hideVnc();
+            setStartButtonsDisabled(false, null);
+
+            if (state === 'captured') {
+                showToast(data.message || (siteLabel + ' Cookie 已抓取并保存，远程浏览器已关闭。'), 'success');
+            } else if (state === 'timeout') {
+                showToast(data.message || '会话已超时并自动关闭，请重新开启。', 'error');
+            } else if (state === 'error') {
+                showToast(data.message || '远程浏览器异常退出，请重试。', 'error');
+            } else if (data.message) {
+                showToast(data.message, 'info');
+            }
+        }
+
+        async function pollSession() {
+            try {
+                const resp = await fetch('/api/cookie/login/session', { cache: 'no-store' });
+                const data = await resp.json();
+                if (!resp.ok || !data.success) {
+                    showToast(data.msg || '查询登录会话状态失败', 'error');
+                    stopPolling();
+                    return;
+                }
+                applySessionState(data);
+            } catch (err) {
+                showToast('轮询状态网络异常：' + err.message, 'error');
+            }
+        }
+
+        startButtons.forEach(function (btn) {
+            btn.addEventListener('click', async function () {
+                const site = btn.dataset.site || 'youtube';
+                const label = SITE_LABELS[site] || site;
+                highlightActiveSite(site);
+                setStartButtonsDisabled(true, site);
+                showToast('正在为 ' + label + ' 按需拉起隔离 Chromium 与远程桌面（约需 3–6 秒）…', 'info');
+                try {
+                    const resp = await fetch('/api/cookie/login/start', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ site: site, restart: false }),
+                    });
+                    const data = await resp.json();
+                    if (!resp.ok || !data.success) {
+                        setStartButtonsDisabled(false, null);
+                        showToast(data.msg || '启动远程浏览器失败', 'error');
+                        return;
+                    }
+                    showToast(data.message || ('远程浏览器已启动，请在下方窗口完成 ' + label + ' 登录。'), 'info');
+                    applySessionState(data);
+                    startPolling();
+                } catch (err) {
+                    setStartButtonsDisabled(false, null);
+                    showToast('启动失败：' + err.message, 'error');
+                }
+            });
+        });
+
+        btnCapture.addEventListener('click', async function () {
+            btnCapture.disabled = true;
+            showToast('正在从远程浏览器抓取当前站点 Cookie…', 'info');
+            try {
+                const resp = await fetch('/api/cookie/login/capture', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: '{}',
+                });
+                const data = await resp.json();
+                if (!resp.ok || !data.success) {
+                    btnCapture.disabled = false;
+                    showToast(data.msg || '尚未检测到登录态，请先完成登录再试。', 'error');
+                    return;
+                }
+                applySessionState(data);
+            } catch (err) {
+                btnCapture.disabled = false;
+                showToast('抓取失败：' + err.message, 'error');
+            }
+        });
+
+        btnStop.addEventListener('click', async function () {
+            btnStop.disabled = true;
+            try {
+                const resp = await fetch('/api/cookie/login/stop', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: '{}',
+                });
+                const data = await resp.json();
+                applySessionState(data);
+            } catch (err) {
+                showToast('关闭失败：' + err.message, 'error');
+            }
+        });
+    })();
+    </script>
+    {% endif %}
+</body>
+</html>

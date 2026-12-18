@@ -160,4 +160,27 @@
   "MCP_OAUTH_REFRESH_TOKEN_IDLE_TTL_SECONDS": 7776000,
   // 可选：限制 DCR 允许的回调域名白名单，例如 ["chatgpt.com", "claude.ai"]；留空允许任意 HTTPS
   "MCP_OAUTH_ALLOWED_REDIRECT_HOSTS": [],
+
+  // YouTube 下载 Cookie 管理与按需远程浏览器登录（方案 B）
+  // 文件不存在时不影响现有 yt-dlp.conf；存在且 conf 未显式配置 --cookies 时自动附加
+  "YOUTUBE_COOKIE_FILE": "./data/youtube-cookies.txt",
+  "YOUTUBE_COOKIE_META_FILE": "./data/youtube_cookie_meta.json",
+  "YOUTUBE_COOKIE_FAIL_LOCK_FILE": "./data/youtube_cookie_fail.lock",
+  "YOUTUBE_COOKIE_ALERT_COOLDOWN_SECONDS": 43200,
+  "ENABLE_COOKIE_LOGIN": false,
+  // Docker Compose 启用 cookie-login profile 时设为 http://cookie-login:5199
+  "COOKIE_LOGIN_SERVICE_URL": "http://cookie-login:5199",
+  // 主应用与 cookie-login 内部通信令牌，禁止使用示例占位值
+  "COOKIE_LOGIN_INTERNAL_TOKEN": "replace_with_a_long_random_token",
+  // 对外公网地址，用于拼接 Bark 失效提醒中的直达登录链接
+  "COOKIE_LOGIN_PUBLIC_BASE_URL": "https://yter.example.com",
+  // 浏览器嵌入 noVNC 的同域名路径（建议在反代中将 /cookie/vnc/ 转发到 cookie-login:6080）
+  "COOKIE_LOGIN_VNC_PATH": "/cookie/vnc/",
+  "COOKIE_LOGIN_SESSION_TIMEOUT_SECONDS": 300,
+  // 远程浏览器可选代理（如 http://host:port 或 socks5://host:port），留空直连
+  "COOKIE_LOGIN_PROXY": "",
+  // 无前置反代认证时建议开启，保护 /cookie/login 与相关控制接口
+  "ENABLE_COOKIE_LOGIN_BASIC_AUTH": false,
+  "COOKIE_LOGIN_AUTH_USERNAME": "",
+  "COOKIE_LOGIN_AUTH_PASSWORD_SHA256": "",
 }

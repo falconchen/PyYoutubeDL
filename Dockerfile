@@ -1,3 +1,4 @@
+FROM denoland/deno:bin AS deno-bin
 FROM python:3.12-slim-bookworm
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
@@ -5,6 +6,8 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PIP_DISABLE_PIP_VERSION_CHECK=1
 
 WORKDIR /app
+
+COPY --from=deno-bin /deno /usr/local/bin/deno
 
 RUN apt-get update \
     && apt-get install --no-install-recommends -y ca-certificates ffmpeg \

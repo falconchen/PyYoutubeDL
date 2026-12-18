@@ -17,11 +17,30 @@
             <h1><i class="fab fa-youtube"></i> YouTube 下载器</h1>
             <p class="subtitle">收藏好内容，从一个链接开始。</p>
             {% if is_authorized %}
-            <p class="subtitle"><a href="{{ url_for('oauth_start') }}" class="oauth-relogin">重新授权</a></p>
+            <p class="subtitle">
+                <a href="{{ url_for('oauth_start') }}" class="oauth-relogin">重新授权</a>
+                {% if cookie_status and cookie_status.login_enabled %}
+                · <a href="{{ url_for('cookie_login_page') }}" class="oauth-relogin">站点 Cookie</a>
+                {% endif %}
+            </p>
             {% else %}
-            <p class="subtitle"><a href="{{ url_for('oauth_start') }}" class="oauth-relogin">登录</a></p>
+            <p class="subtitle">
+                <a href="{{ url_for('oauth_start') }}" class="oauth-relogin">登录</a>
+                {% if cookie_status and cookie_status.login_enabled %}
+                · <a href="{{ url_for('cookie_login_page') }}" class="oauth-relogin">站点 Cookie</a>
+                {% endif %}
+            </p>
             {% endif %}
         </div>
+        {% if cookie_status and cookie_status.failed %}
+        <div class="error-message" role="alert" style="margin-bottom: 16px;">
+            <i class="fas fa-exclamation-triangle" aria-hidden="true"></i>
+            <strong>站点 Cookie 可能已失效：</strong>{{ cookie_status.fail_reason }}
+            {% if cookie_status.login_enabled %}
+            <a href="{{ cookie_status.login_url or url_for('cookie_login_page') }}" style="margin-left: 8px; text-decoration: underline; font-weight: 600;">立即重新登录更新 →</a>
+            {% endif %}
+        </div>
+        {% endif %}
         <form method="post" class="download-form">
             <div class="input-group">
                 <i class="fas fa-link"></i>

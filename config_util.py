@@ -96,6 +96,22 @@ DEFAULT_CONFIG = {
     "MCP_OAUTH_ACCESS_TOKEN_TTL_SECONDS": 3600, # Access Token 有效期（秒）
     "MCP_OAUTH_REFRESH_TOKEN_IDLE_TTL_SECONDS": 90 * 24 * 60 * 60, # Refresh Token 闲置过期时间（秒，默认 90 天）
     "MCP_OAUTH_ALLOWED_REDIRECT_HOSTS": [], # 可选：限制 DCR 允许的回调域名白名单；留空允许任意 HTTPS 或本机回环
+
+    # YouTube 下载 Cookie 管理与按需远程浏览器登录（方案 B）
+    "YOUTUBE_COOKIE_FILE": "./data/youtube-cookies.txt", # YouTube 下载使用的 Netscape 格式 Cookie 文件
+    "YOUTUBE_COOKIE_META_FILE": "./data/youtube_cookie_meta.json", # Cookie 元数据（更新时间、数量、非敏感字段名）
+    "YOUTUBE_COOKIE_FAIL_LOCK_FILE": "./data/youtube_cookie_fail.lock", # Cookie 失效状态与 Bark 提醒冷却锁
+    "YOUTUBE_COOKIE_ALERT_COOLDOWN_SECONDS": 12 * 60 * 60, # Cookie 失效 Bark 推送最小冷却间隔（秒）
+    "ENABLE_COOKIE_LOGIN": False, # 是否启用按需远程浏览器登录获取 YouTube Cookie
+    "COOKIE_LOGIN_SERVICE_URL": "", # cookie-login sidecar 内部控制地址（如 http://cookie-login:5199）
+    "COOKIE_LOGIN_INTERNAL_TOKEN": "", # 调用 cookie-login 内部控制 API 的共享令牌
+    "COOKIE_LOGIN_PUBLIC_BASE_URL": "", # 对外公网地址（用于 Bark 通知直达链接）；留空时回退到 MCP_PUBLIC_BASE_URL 或 OAuth 回调域名
+    "COOKIE_LOGIN_VNC_PATH": "/cookie/vnc/", # 浏览器访问 noVNC 的路径前缀或完整 URL（建议反代同域名 /cookie/vnc/）
+    "COOKIE_LOGIN_SESSION_TIMEOUT_SECONDS": 300, # 单次远程浏览器登录会话超时时间（秒）
+    "COOKIE_LOGIN_PROXY": "", # 远程浏览器可选代理（如 http://host:port 或 socks5://host:port），留空直连
+    "ENABLE_COOKIE_LOGIN_BASIC_AUTH": False, # 是否对 /cookie/login 启用应用内 Basic Auth（反代无认证时建议开启）
+    "COOKIE_LOGIN_AUTH_USERNAME": "", # /cookie/login 的 Basic Auth 用户名（留空时可回退 OAUTH_AUTH_USERNAME）
+    "COOKIE_LOGIN_AUTH_PASSWORD_SHA256": "", # /cookie/login 的 Basic Auth 密码 sha256 哈希，禁止明文
 }
 
 # 需要转换为绝对路径的配置项
@@ -105,6 +121,8 @@ PATH_CONFIG_KEYS = [
     "MCP_OAUTH_DB_PATH",
     "GOOGLE_OAUTH_TOKEN_FILE", "GOOGLE_OAUTH_FAIL_LOCK_FILE",
     "GOOGLE_OAUTH_USER_FILE",
+    "YOUTUBE_COOKIE_FILE", "YOUTUBE_COOKIE_META_FILE",
+    "YOUTUBE_COOKIE_FAIL_LOCK_FILE",
 ]
 
 
@@ -203,6 +221,14 @@ def is_mcp_server_enabled(runtime_config):
     static_token = runtime_config.get("MCP_ACCESS_TOKEN")
     has_static_token = isinstance(static_token, str) and bool(static_token.strip())
     return has_static_token or is_mcp_oauth_enabled(runtime_config)
+
+
+def is_cookie_login_enabled(runtime_config):
+    """开关开启且已配置远程登录控制器地址时启用按需远程浏览器登录。"""
+    if not bool(runtime_config.get("ENABLE_COOKIE_LOGIN", False)):
+        return False
+    service_url = runtime_config.get("COOKIE_LOGIN_SERVICE_URL")
+    return isinstance(service_url, str) and bool(service_url.strip())
 
 
 def get_runtime_config_dir():

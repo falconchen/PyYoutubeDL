@@ -26,6 +26,7 @@ from config_util import (
 )
 from log_util import setup_logger
 from url_security import validate_download_url
+import youtube_cookie
 
 # 加载配置
 config = load_config()
@@ -227,6 +228,7 @@ def probe_subtitle_fallback(url, conf_path):
         # （如 --retries 2）无声叠加到项目配置上；它不影响 --config-location。
         '--ignore-config',
         '--config-location', conf_path,
+        *youtube_cookie.get_ytdlp_extra_cookie_args(config, conf_path),
         '--simulate',
         '--skip-download',
         '--playlist-end', '1',
@@ -602,6 +604,7 @@ class DownloadHandler(FileSystemEventHandler):
         cmd = _ytdlp_cmd() + [
             '--ignore-config',   # 同上：只认项目配置，杜绝系统配置叠加
             '--config-location', conf_path,
+            *youtube_cookie.get_ytdlp_extra_cookie_args(config, conf_path),
             '--add-metadata',     # 视频和音频统一在运行时写入媒体元信息
             '--newline',           # 强制进度输出换行，以便逐行读取
             '--progress',          # 强制显示进度条（即使在管道中运行）
@@ -689,6 +692,19 @@ class DownloadHandler(FileSystemEventHandler):
         except subprocess.CalledProcessError as e:
             failure_reason = ytdlp_error or f"yt-dlp 退出码 {e.returncode}"
             logger.error(f"下载失败: {url}，原因: {failure_reason}")
+            cookie_site, cookie_reason = youtube_cookie.detect_cookie_error_with_site(
+                failure_reason,
+                url=url,
+            )
+            if cookie_reason:
+                logger.warning("检测到 %s Cookie 失效信号: %s", cookie_site, cookie_reason)
+                youtube_cookie.report_cookie_failure(
+                    config,
+                    reason=cookie_reason,
+                    url=url,
+                    logger=logger,
+                    site=cookie_site,
+                )
             # 下载失败时删除临时目录
             if os.path.exists(task_tmp_dir):
                 try:

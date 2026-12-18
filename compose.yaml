@@ -10,11 +10,34 @@ services:
     environment:
       PYYOUTUBEDL_RUNTIME_CONFIG_DIR: /app/runtime-config
     ports:
-      - "5100:5100"
+      - "${PYYOUTUBEDL_BIND_HOST:-0.0.0.0}:${PYYOUTUBEDL_PORT:-5100}:5100"
     volumes:
       - ${PYYOUTUBEDL_CONFIG_DIR:-.}:/app/runtime-config:ro
       - ${PYYOUTUBEDL_URLS_PATH:-./urls}:/app/urls
       - ${PYYOUTUBEDL_TMP_PATH:-./tmp}:/app/tmp
       - ${PYYOUTUBEDL_FILES_PATH:-./files}:/app/files
       - ${PYYOUTUBEDL_LOGS_PATH:-./logs}:/app/logs
+      - ${PYYOUTUBEDL_DATA_PATH:-./data}:/app/data
+
+  # 按需远程浏览器登录 sidecar（方案 B）：平时只运行轻量 Python 控制器，
+  # 仅在 /cookie/login 触发时拉起 Chromium + TigerVNC/noVNC，抓完 Cookie 后立即销毁。
+  # 启用方式：docker compose --profile cookie-login up -d --build
+  cookie-login:
+    profiles: ["cookie-login"]
+    build:
+      context: .
+      dockerfile: Dockerfile.cookie-login
+    image: pydl-cookie-login:latest
+    restart: unless-stopped
+    user: "${PYYOUTUBEDL_UID:-0}:${PYYOUTUBEDL_GID:-0}"
+    shm_size: "512m"
+    mem_limit: "1g"
+    environment:
+      PYYOUTUBEDL_RUNTIME_CONFIG_DIR: /app/runtime-config
+      COOKIE_LOGIN_NO_SANDBOX: "1"
+    ports:
+      # 默认仅绑定宿主机回环，请通过反向代理将 /cookie/vnc/ 转发到此端口（支持 WebSocket）
+      - "127.0.0.1:${PYYOUTUBEDL_COOKIE_VNC_PORT:-6080}:6080"
+    volumes:
+      - ${PYYOUTUBEDL_CONFIG_DIR:-.}:/app/runtime-config:ro
       - ${PYYOUTUBEDL_DATA_PATH:-./data}:/app/data

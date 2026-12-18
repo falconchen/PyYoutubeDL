@@ -16,7 +16,12 @@ from urllib.parse import parse_qs, unquote, urlparse
 import hashlib
 import hmac
 from werkzeug.utils import safe_join
-from config_util import get_playlist_max_items, get_ytdlp_config_path, load_config
+from config_util import (
+    get_playlist_max_items,
+    get_ytdlp_config_path,
+    is_cookie_login_enabled,
+    load_config,
+)
 import pytz
 from datetime import datetime
 import requests
@@ -27,6 +32,7 @@ import mcp_oauth
 import mcp_server
 import task_queue
 import youtube_auth
+import youtube_cookie
 from url_security import validate_download_url
 import click
 from flask.cli import with_appcontext
@@ -282,6 +288,7 @@ def resolve_playlist_urls(url, conf_path, max_items=None):
     cmd = [
         sys.executable, '-m', 'yt_dlp',
         '--config-location', conf_path,
+        *youtube_cookie.get_ytdlp_extra_cookie_args(config, conf_path),
         '--flat-playlist',
     ]
     if isinstance(max_items, int) and not isinstance(max_items, bool) and max_items > 0:
@@ -305,6 +312,15 @@ def resolve_playlist_urls(url, conf_path, max_items=None):
     if result.returncode != 0:
         stderr = (result.stderr or '').strip()
         detail = stderr.splitlines()[-1] if stderr else ''
+        cookie_site, cookie_reason = youtube_cookie.detect_cookie_error_with_site(stderr or detail, url=url)
+        if cookie_reason:
+            youtube_cookie.report_cookie_failure(
+                config,
+                reason=cookie_reason,
+                url=url,
+                logger=app.logger,
+                site=cookie_site,
+            )
         return None, f"解析播放列表失败 (yt-dlp 退出码 {result.returncode}): {detail}"
 
     urls = []
@@ -1634,6 +1650,7 @@ def get_player_exclude_keywords():
 def index():
     youtube_user = youtube_auth.load_user_profile(config)
     is_authorized = bool(youtube_user) or bool(youtube_auth.load_token(config))
+    cookie_status = youtube_cookie.get_cookie_status(config)
 
     if request.method == 'POST':
         url = request.form.get('url')
@@ -1652,11 +1669,13 @@ def index():
                 show_waline=config.get("SHOW_WALINE_ON_INDEX", False),
                 youtube_user=youtube_user,
                 is_authorized=is_authorized,
+                cookie_status=cookie_status,
             ), 400
 
         # 播放列表展开为逐集 URL，再逐个创建任务
         urls, error = expand_task_urls(url, types)
         if error:
+            cookie_status = youtube_cookie.get_cookie_status(config)
             return render_template(
                 'index.html',
                 url=url,
@@ -1666,6 +1685,7 @@ def index():
                 show_waline=config.get("SHOW_WALINE_ON_INDEX", False),
                 youtube_user=youtube_user,
                 is_authorized=is_authorized,
+                cookie_status=cookie_status,
             ), 400
 
         url_error = validate_submitted_urls(urls)
@@ -1679,6 +1699,7 @@ def index():
                 show_waline=config.get("SHOW_WALINE_ON_INDEX", False),
                 youtube_user=youtube_user,
                 is_authorized=is_authorized,
+                cookie_status=cookie_status,
             ), 400
 
         task_ids = create_tasks(urls, types)
@@ -1705,7 +1726,8 @@ def index():
                          error='',
                          show_waline=config.get("SHOW_WALINE_ON_INDEX", False),
                          youtube_user=youtube_user,
-                         is_authorized=is_authorized)
+                         is_authorized=is_authorized,
+                         cookie_status=cookie_status)
 
 
 @app.route('/about')
@@ -2535,6 +2557,7 @@ def fetch_basic_video_info(url):
     cmd = [
         sys.executable, '-m', 'yt_dlp',
         '--config-location', conf_path,
+        *youtube_cookie.get_ytdlp_extra_cookie_args(config, conf_path),
         '--sleep-requests', '0',
         '--sleep-interval', '0',
         '--max-sleep-interval', '0',
@@ -2558,7 +2581,17 @@ def fetch_basic_video_info(url):
     except subprocess.CalledProcessError as exc:
         stderr = (exc.stderr or '').strip()
         stdout = (exc.stdout or '').strip()
-        raise RuntimeError(stderr or stdout or str(exc)) from exc
+        detail = stderr or stdout or str(exc)
+        cookie_site, cookie_reason = youtube_cookie.detect_cookie_error_with_site(detail, url=url)
+        if cookie_reason:
+            youtube_cookie.report_cookie_failure(
+                config,
+                reason=cookie_reason,
+                url=url,
+                logger=app.logger,
+                site=cookie_site,
+            )
+        raise RuntimeError(detail) from exc
     except subprocess.TimeoutExpired as exc:
         raise RuntimeError(
             f'yt-dlp timed out after {BASIC_VIDEO_INFO_PROCESS_TIMEOUT_SECONDS} seconds'
@@ -2754,6 +2787,7 @@ def get_youtube_cookie():
             # 写入cookie文件
             with open(cookie_file, 'w') as f:
                 f.write(response.text)
+            youtube_cookie.clear_cookie_failure(config, site='youtube')
             app.logger.info(f"成功更新YouTube cookie文件: {cookie_file}")
             return True
         else:
@@ -2793,6 +2827,185 @@ def api_get_cookie():
             status=500,
             mimetype='application/json'
         )
+
+
+def _cookie_login_auth_check():
+    """校验 /cookie/login 及控制接口的 Basic Auth。
+
+    优先检查 ENABLE_COOKIE_LOGIN_BASIC_AUTH 与 COOKIE_LOGIN_AUTH_*；
+    未单独配置凭据时可回退 OAUTH_AUTH_*。未启用应用内认证时放行（依赖反代层认证）。
+    """
+    if config.get('ENABLE_COOKIE_LOGIN_BASIC_AUTH', False):
+        username = (
+            config.get('COOKIE_LOGIN_AUTH_USERNAME')
+            or config.get('OAUTH_AUTH_USERNAME')
+            or ''
+        )
+        password_sha256 = (
+            config.get('COOKIE_LOGIN_AUTH_PASSWORD_SHA256')
+            or config.get('OAUTH_AUTH_PASSWORD_SHA256')
+            or ''
+        )
+        if not username or not password_sha256:
+            return None
+        auth = request.authorization
+        if (
+            auth is not None
+            and hmac.compare_digest(auth.username, username)
+            and hmac.compare_digest(
+                hashlib.sha256(auth.password.encode('utf-8')).hexdigest(),
+                password_sha256,
+            )
+        ):
+            return None
+        return Response(
+            '需要认证后才能访问 YouTube Cookie 远程登录入口，请在弹窗中输入用户名与密码。',
+            status=401,
+            headers={'WWW-Authenticate': 'Basic realm="PyYoutubeDL Cookie Login"'},
+        )
+    return _oauth_basic_auth_check()
+
+
+def _build_cookie_login_vnc_url(vnc_password):
+    """根据 COOKIE_LOGIN_VNC_PATH 拼装 noVNC 嵌入地址（密码放在 hash 中避免进入访问日志）。"""
+    raw_base = (config.get('COOKIE_LOGIN_VNC_PATH') or '/cookie/vnc/').strip()
+    if not raw_base:
+        raw_base = '/cookie/vnc/'
+    if not raw_base.endswith('/'):
+        raw_base += '/'
+    parsed = urlparse(raw_base)
+    subpath = parsed.path.strip('/')
+    ws_path = f'{subpath}/websockify' if subpath else 'websockify'
+    return (
+        f'{raw_base}vnc.html'
+        f'?autoconnect=1&resize=scale&reconnect=1&path={ws_path}'
+        f'#password={vnc_password}'
+    )
+
+
+def _call_cookie_login_service(method, path, payload=None, timeout=20):
+    """调用 cookie-login sidecar 内部控制 API。"""
+    if not is_cookie_login_enabled(config):
+        return None, ('按需远程登录功能未启用（请在 config.json 配置 ENABLE_COOKIE_LOGIN 与 COOKIE_LOGIN_SERVICE_URL）', 503)
+
+    base_url = str(config.get('COOKIE_LOGIN_SERVICE_URL') or '').strip().rstrip('/')
+    token = str(config.get('COOKIE_LOGIN_INTERNAL_TOKEN') or '').strip()
+    headers = {'Accept': 'application/json'}
+    if token:
+        headers['X-Cookie-Login-Token'] = token
+
+    try:
+        response = requests.request(
+            method=method,
+            url=f'{base_url}{path}',
+            json=payload if payload is not None else None,
+            headers=headers,
+            timeout=timeout,
+        )
+    except requests.RequestException as exc:
+        app.logger.error('调用 cookie-login 服务失败: %s', exc)
+        return None, (f'无法连接远程登录控制器: {exc}', 502)
+
+    try:
+        data = response.json()
+    except ValueError:
+        return None, (f'远程登录控制器返回无效响应 (HTTP {response.status_code})', 502)
+
+    if response.status_code >= 400:
+        return None, (data.get('msg') or f'远程登录控制器返回错误 (HTTP {response.status_code})', response.status_code)
+    return data, None
+
+
+@app.route('/cookie/login', methods=['GET'])
+def cookie_login_page():
+    auth_error = _cookie_login_auth_check()
+    if auth_error is not None:
+        return auth_error
+    status = youtube_cookie.get_cookie_status(config)
+    raw_site = (request.args.get('site') or '').strip().lower()
+    if raw_site in youtube_cookie.SUPPORTED_SITES:
+        selected_site = raw_site
+    else:
+        selected_site = status.get('primary_failed_site') or youtube_cookie.DEFAULT_SITE
+    return render_template(
+        'cookie_login.html',
+        cookie_status=status,
+        selected_site=selected_site,
+        login_enabled=is_cookie_login_enabled(config),
+        session_timeout=config.get('COOKIE_LOGIN_SESSION_TIMEOUT_SECONDS', 300),
+    )
+
+
+@app.route('/api/cookie/status', methods=['GET'])
+def api_cookie_status():
+    response = jsonify({'success': True, **youtube_cookie.get_cookie_status(config)})
+    response.headers['Cache-Control'] = 'no-store'
+    return response
+
+
+@app.route('/api/cookie/login/session', methods=['GET'])
+def api_cookie_login_session():
+    auth_error = _cookie_login_auth_check()
+    if auth_error is not None:
+        return auth_error
+    data, error = _call_cookie_login_service('GET', '/internal/session/status', timeout=10)
+    if error is not None:
+        msg, status_code = error
+        return jsonify({'success': False, 'msg': msg, 'cookie_status': youtube_cookie.get_cookie_status(config)}), status_code
+    response = jsonify({'success': True, **data})
+    response.headers['Cache-Control'] = 'no-store'
+    return response
+
+
+@app.route('/api/cookie/login/start', methods=['POST'])
+def api_cookie_login_start():
+    auth_error = _cookie_login_auth_check()
+    if auth_error is not None:
+        return auth_error
+    req_data = request.get_json(silent=True) or {}
+    try:
+        site = youtube_cookie.normalize_site(req_data.get('site') or youtube_cookie.DEFAULT_SITE)
+    except ValueError as exc:
+        return jsonify({'success': False, 'msg': str(exc)}), 400
+    payload = {'restart': bool(req_data.get('restart')), 'site': site}
+    data, error = _call_cookie_login_service('POST', '/internal/session/start', payload=payload, timeout=25)
+    if error is not None:
+        msg, status_code = error
+        return jsonify({'success': False, 'msg': msg}), status_code
+    vnc_password = data.pop('vnc_password', '')
+    if vnc_password:
+        data['vnc_url'] = _build_cookie_login_vnc_url(vnc_password)
+    response = jsonify({'success': True, **data})
+    response.headers['Cache-Control'] = 'no-store'
+    return response
+
+
+@app.route('/api/cookie/login/capture', methods=['POST'])
+def api_cookie_login_capture():
+    auth_error = _cookie_login_auth_check()
+    if auth_error is not None:
+        return auth_error
+    data, error = _call_cookie_login_service('POST', '/internal/session/capture', payload={}, timeout=15)
+    if error is not None:
+        msg, status_code = error
+        return jsonify({'success': False, 'msg': msg}), status_code
+    response = jsonify({'success': True, **data})
+    response.headers['Cache-Control'] = 'no-store'
+    return response
+
+
+@app.route('/api/cookie/login/stop', methods=['POST'])
+def api_cookie_login_stop():
+    auth_error = _cookie_login_auth_check()
+    if auth_error is not None:
+        return auth_error
+    data, error = _call_cookie_login_service('POST', '/internal/session/stop', payload={}, timeout=15)
+    if error is not None:
+        msg, status_code = error
+        return jsonify({'success': False, 'msg': msg}), status_code
+    response = jsonify({'success': True, **data})
+    response.headers['Cache-Control'] = 'no-store'
+    return response
 
 
 class _AppMcpBackend:
