@@ -474,3 +474,110 @@ def test_cookie_login_manager_bilibili_auto_capture(tmp_path):
         assert final_st["state"] == "captured"
         assert final_st["site"] == "bilibili"
         assert final_st["cookie_status"]["sites"]["bilibili"]["healthy"] is True
+
+
+def test_active_cookie_health_checks_and_no_false_alarms(tmp_path):
+    cfg = {
+        "YOUTUBE_COOKIE_FILE": str(tmp_path / "youtube-cookies.txt"),
+        "YOUTUBE_COOKIE_META_FILE": str(tmp_path / "youtube_cookie_meta.json"),
+        "YOUTUBE_COOKIE_FAIL_LOCK_FILE": str(tmp_path / "youtube_cookie_fail.lock"),
+        "YOUTUBE_COOKIE_ALERT_COOLDOWN_SECONDS": 3600,
+        "COOKIE_LOGIN_PUBLIC_BASE_URL": "https://yt.hicms.eu.org",
+        "TIMEZONE": "Asia/Shanghai",
+    }
+
+    # 先只保存 YouTube，不保存 Bilibili
+    yt_text = youtube_cookie.cdp_cookies_to_netscape(_sample_cdp_cookies(), site="youtube")
+    youtube_cookie.save_cookie_file(cfg, yt_text, site="youtube")
+
+    class FakeResp:
+        def __init__(self, status_code, text="", headers=None, json_data=None):
+            self.status_code = status_code
+            self.text = text
+            self.headers = headers or {}
+            self._json = json_data
+
+        def json(self):
+            if self._json is None:
+                raise ValueError("not json")
+            return self._json
+
+    # 1. YouTube 正常，Bilibili 未配置应直接 skipped（不发起请求、不告警）
+    called_urls = []
+    sent = []
+
+    def ok_requester(url, **kwargs):
+        called_urls.append(url)
+        return FakeResp(200, text='<html>ytcfg.set({"LOGGED_IN":true});</html>')
+
+    res_ok = youtube_cookie.run_cookie_health_checks(
+        cfg,
+        notify_fn=lambda t, c: sent.append((t, c)),
+        requester=ok_requester,
+    )
+    assert res_ok["youtube"]["status"] == "ok"
+    assert res_ok["bilibili"]["status"] == "skipped"
+    assert called_urls == ["https://www.youtube.com/account"]
+    assert sent == []
+    assert youtube_cookie.get_cookie_status(cfg)["sites"]["youtube"]["last_checked_at"] is not None
+
+    # 2. 保存 Bilibili，并模拟网络超时（暂态错误绝不误报 Bark）
+    bili_text = youtube_cookie.cdp_cookies_to_netscape(_sample_bilibili_cdp_cookies(), site="bilibili")
+    youtube_cookie.save_cookie_file(cfg, bili_text, site="bilibili")
+
+    def timeout_requester(url, **kwargs):
+        raise TimeoutError("simulated timeout")
+
+    res_timeout = youtube_cookie.run_cookie_health_checks(
+        cfg,
+        notify_fn=lambda t, c: sent.append((t, c)),
+        requester=timeout_requester,
+    )
+    assert res_timeout["youtube"]["status"] == "inconclusive"
+    assert res_timeout["bilibili"]["status"] == "inconclusive"
+    assert sent == []
+    assert youtube_cookie.get_cookie_status(cfg)["failed"] is False
+
+    # 3. 模拟双站点明确失效：YouTube 302 跳转登录页、Bilibili 返回 code=-101
+    def expired_requester(url, **kwargs):
+        if "youtube.com" in url:
+            return FakeResp(302, headers={"Location": "https://accounts.google.com/ServiceLogin?service=youtube"})
+        return FakeResp(200, json_data={"code": -101, "data": {"isLogin": False}})
+
+    res_expired = youtube_cookie.run_cookie_health_checks(
+        cfg,
+        notify_fn=lambda t, c: sent.append((t, c)),
+        requester=expired_requester,
+    )
+    assert res_expired["youtube"]["status"] == "failed"
+    assert res_expired["youtube"]["notified"] is True
+    assert res_expired["bilibili"]["status"] == "failed"
+    assert res_expired["bilibili"]["notified"] is True
+    assert len(sent) == 2
+    assert any("site=youtube" in body for _, body in sent)
+    assert any("site=bilibili" in body for _, body in sent)
+
+    # 4. 校验间隔配置默认值（3 小时 = 10800 秒）和最小值保护（300 秒）
+    assert config_util.get_cookie_health_check_interval_seconds({}) == 10800
+    assert config_util.get_cookie_health_check_interval_seconds({"COOKIE_HEALTH_CHECK_INTERVAL_SECONDS": 10}) == 300
+    assert config_util.is_cookie_health_check_enabled({}) is False
+    assert config_util.is_cookie_health_check_enabled({"ENABLE_COOKIE_HEALTH_CHECK": True}) is True
+
+
+def test_api_cookie_check_endpoint(tmp_path):
+    test_cfg = {
+        **app_module.config,
+        "YOUTUBE_COOKIE_FILE": str(tmp_path / "youtube-cookies.txt"),
+        "YOUTUBE_COOKIE_META_FILE": str(tmp_path / "youtube_cookie_meta.json"),
+        "YOUTUBE_COOKIE_FAIL_LOCK_FILE": str(tmp_path / "youtube_cookie_fail.lock"),
+        "ENABLE_COOKIE_LOGIN_BASIC_AUTH": False,
+        "ENABLE_OAUTH_BASIC_AUTH": False,
+    }
+    with patch.dict(app_module.config, test_cfg, clear=False):
+        client = app_module.app.test_client()
+        resp = client.post("/api/cookie/check", json={})
+        assert resp.status_code == 200
+        data = resp.get_json()
+        assert data["success"] is True
+        assert data["results"]["youtube"]["status"] == "skipped"
+        assert data["results"]["bilibili"]["status"] == "skipped"

@@ -102,6 +102,9 @@ DEFAULT_CONFIG = {
     "YOUTUBE_COOKIE_META_FILE": "./data/youtube_cookie_meta.json", # Cookie 元数据（更新时间、数量、非敏感字段名）
     "YOUTUBE_COOKIE_FAIL_LOCK_FILE": "./data/youtube_cookie_fail.lock", # Cookie 失效状态与 Bark 提醒冷却锁
     "YOUTUBE_COOKIE_ALERT_COOLDOWN_SECONDS": 12 * 60 * 60, # Cookie 失效 Bark 推送最小冷却间隔（秒）
+    "ENABLE_COOKIE_HEALTH_CHECK": False, # 是否启用后台定时低频巡检已保存的站点 Cookie 有效性
+    "COOKIE_HEALTH_CHECK_INTERVAL_SECONDS": 3 * 60 * 60, # Cookie 定时巡检间隔（秒，默认 3 小时，最小 300 秒）
+    "COOKIE_HEALTH_CHECK_PROXY": "", # Cookie 巡检请求可选代理；留空时回退 COOKIE_LOGIN_PROXY
     "ENABLE_COOKIE_LOGIN": False, # 是否启用按需远程浏览器登录获取 YouTube Cookie
     "COOKIE_LOGIN_SERVICE_URL": "", # cookie-login sidecar 内部控制地址（如 http://cookie-login:5199）
     "COOKIE_LOGIN_INTERNAL_TOKEN": "", # 调用 cookie-login 内部控制 API 的共享令牌
@@ -229,6 +232,19 @@ def is_cookie_login_enabled(runtime_config):
         return False
     service_url = runtime_config.get("COOKIE_LOGIN_SERVICE_URL")
     return isinstance(service_url, str) and bool(service_url.strip())
+
+
+def is_cookie_health_check_enabled(runtime_config):
+    """返回是否启用后台 Cookie 定时低频巡检。"""
+    return bool(runtime_config.get("ENABLE_COOKIE_HEALTH_CHECK", False))
+
+
+def get_cookie_health_check_interval_seconds(runtime_config):
+    """返回 Cookie 定时巡检间隔（秒），默认 3 小时，最小限制 300 秒防高频请求。"""
+    raw = runtime_config.get("COOKIE_HEALTH_CHECK_INTERVAL_SECONDS", 3 * 60 * 60)
+    if not isinstance(raw, (int, float)) or isinstance(raw, bool) or raw <= 0:
+        return 3 * 60 * 60
+    return max(300, int(raw))
 
 
 def get_runtime_config_dir():

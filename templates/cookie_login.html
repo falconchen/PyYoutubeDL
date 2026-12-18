@@ -196,6 +196,7 @@
                 <div id="meta-youtube" class="site-meta">
                     {% if yt.updated_at_text %}
                         最近更新：{{ yt.updated_at_text }}{% if yt.cookie_count %}（共 {{ yt.cookie_count }} 条）{% endif %}
+                        {% if yt.last_checked_at_text %}<br>最近巡检：{{ yt.last_checked_at_text }}{% endif %}
                     {% else %}
                         尚未保存 YouTube Cookie
                     {% endif %}
@@ -226,6 +227,7 @@
                 <div id="meta-bilibili" class="site-meta">
                     {% if bili.updated_at_text %}
                         最近更新：{{ bili.updated_at_text }}{% if bili.cookie_count %}（共 {{ bili.cookie_count }} 条）{% endif %}
+                        {% if bili.last_checked_at_text %}<br>最近巡检：{{ bili.last_checked_at_text }}{% endif %}
                     {% else %}
                         尚未保存 Bilibili Cookie（登录后可解锁高清与字幕）
                     {% endif %}
@@ -253,6 +255,9 @@
         </div>
         {% else %}
         <div class="cookie-actions">
+            <button id="btn-check-now" type="button" class="btn btn-secondary">
+                <i class="fas fa-heartbeat"></i> 立即巡检有效性
+            </button>
             <button id="btn-capture" type="button" class="btn btn-success" disabled>
                 <i class="fas fa-download"></i> 我已完成登录，立即抓取
             </button>
@@ -293,6 +298,7 @@
     <script>
     (function () {
         const startButtons = Array.from(document.querySelectorAll('.btn-start-site'));
+        const btnCheckNow = document.getElementById('btn-check-now');
         const btnCapture = document.getElementById('btn-capture');
         const btnStop = document.getElementById('btn-stop');
         const btnOpenNewTab = document.getElementById('btn-open-new-tab');
@@ -369,7 +375,9 @@
 
             if (info.updated_at_text) {
                 const countText = info.cookie_count ? '（共 ' + info.cookie_count + ' 条）' : '';
-                meta.textContent = '最近更新：' + info.updated_at_text + countText;
+                const checkText = info.last_checked_at_text ? ('\n最近巡检：' + info.last_checked_at_text) : '';
+                meta.style.whiteSpace = 'pre-line';
+                meta.textContent = '最近更新：' + info.updated_at_text + countText + checkText;
             }
         }
 
@@ -501,6 +509,38 @@
                 }
             });
         });
+
+        if (btnCheckNow) {
+            btnCheckNow.addEventListener('click', async function () {
+                btnCheckNow.disabled = true;
+                showToast('正在在线巡检已保存站点的 Cookie 有效性…', 'info');
+                try {
+                    const resp = await fetch('/api/cookie/check', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: '{}',
+                    });
+                    const data = await resp.json();
+                    if (!resp.ok || !data.success) {
+                        showToast(data.msg || '巡检失败', 'error');
+                        return;
+                    }
+                    if (data.cookie_status) {
+                        updateAllSiteCards(data.cookie_status);
+                    }
+                    const parts = Object.values(data.results || {}).map(function (r) {
+                        const statusMap = { ok: '正常', failed: '已失效', skipped: '未配置', inconclusive: '网络暂态跳过' };
+                        return (r.label || r.site) + '：' + (statusMap[r.status] || r.status);
+                    });
+                    const hasFailed = Object.values(data.results || {}).some(function (r) { return r.status === 'failed'; });
+                    showToast('巡检完成 — ' + parts.join('；'), hasFailed ? 'error' : 'success');
+                } catch (err) {
+                    showToast('巡检请求失败：' + err.message, 'error');
+                } finally {
+                    btnCheckNow.disabled = false;
+                }
+            });
+        }
 
         btnCapture.addEventListener('click', async function () {
             btnCapture.disabled = true;

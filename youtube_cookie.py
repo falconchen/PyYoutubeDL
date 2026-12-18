@@ -19,8 +19,15 @@ import time
 from urllib.parse import urlsplit
 
 import pytz
+import requests
 
 from config_util import is_cookie_login_enabled
+
+COOKIE_PROBE_USER_AGENT = (
+    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+)
+COOKIE_PROBE_TIMEOUT_SECONDS = 15
 
 NETSCAPE_HEADER = (
     "# Netscape HTTP Cookie File\n"
@@ -781,6 +788,9 @@ def get_cookie_status(config):
             "cookie_count": len(site_cookies) if site_cookies else s_meta.get("cookie_count"),
             "auth_cookie_names": auth_names or s_meta.get("auth_cookie_names") or [],
             "source": s_meta.get("source") or ("file" if site_exists else ""),
+            "last_checked_at": s_meta.get("last_checked_at"),
+            "last_checked_at_text": _format_timestamp(s_meta.get("last_checked_at"), tz_name),
+            "last_check_result": s_meta.get("last_check_result") or "",
             "failed": site_failed,
             "healthy": site_exists and not site_failed,
             "fail_reason": (s_fail or {}).get("reason", ""),
@@ -818,3 +828,256 @@ def get_cookie_status(config):
         "supported_sites": list(SUPPORTED_SITES),
         "sites": sites_status,
     }
+
+
+def _build_requests_cookie_jar(cookies):
+    jar = requests.cookies.RequestsCookieJar()
+    for item in cookies:
+        domain = (item.get("domain") or "").strip()
+        name = (item.get("name") or "").strip()
+        value = item.get("value")
+        path = (item.get("path") or "/").strip() or "/"
+        if not domain or not name or not isinstance(value, str):
+            continue
+        jar.set(name, value, domain=domain, path=path)
+    return jar
+
+
+def _get_probe_proxies(config):
+    proxy = (
+        str(config.get("COOKIE_HEALTH_CHECK_PROXY") or "").strip()
+        or str(config.get("COOKIE_LOGIN_PROXY") or "").strip()
+    )
+    if not proxy:
+        return None
+    return {"http": proxy, "https": proxy}
+
+
+def _record_site_check_meta(config, site_id, result_status, checked_at):
+    meta_file = config.get("YOUTUBE_COOKIE_META_FILE", "")
+    if not meta_file:
+        return
+    raw_meta = _load_raw_meta(config)
+    sites_meta = _extract_sites_meta(raw_meta)
+    entry = dict(sites_meta.get(site_id) or {"site": site_id})
+    entry["last_checked_at"] = checked_at
+    entry["last_check_result"] = result_status
+    sites_meta[site_id] = entry
+    raw_meta["sites"] = sites_meta
+    try:
+        _atomic_write_text(meta_file, json.dumps(raw_meta, ensure_ascii=False, indent=2), mode=0o600)
+    except OSError:
+        pass
+
+
+def _probe_youtube_cookie(cookie_jar, proxies=None, timeout=COOKIE_PROBE_TIMEOUT_SECONDS, requester=None):
+    """通过单次轻量请求 https://www.youtube.com/account 检测 YouTube 登录态。"""
+    http_get = requester or requests.get
+    headers = {
+        "User-Agent": COOKIE_PROBE_USER_AGENT,
+        "Accept-Language": "en-US,en;q=0.9",
+    }
+    try:
+        resp = http_get(
+            "https://www.youtube.com/account",
+            cookies=cookie_jar,
+            headers=headers,
+            proxies=proxies,
+            allow_redirects=False,
+            timeout=timeout,
+        )
+    except Exception as exc:
+        return {"valid": None, "inconclusive": True, "reason": f"网络异常（跳过不误报）: {exc}"}
+
+    if resp.status_code in (301, 302, 303, 307, 308):
+        location = (resp.headers.get("Location") or "").strip()
+        parsed_loc = urlsplit(location)
+        loc_host = (parsed_loc.hostname or "").lower()
+        loc_path = (parsed_loc.path or "").lower()
+        if (
+            "accounts.google.com" in loc_host
+            or "accounts.youtube.com" in loc_host
+            or "servicelogin" in loc_path
+            or loc_path.startswith("/signin")
+        ):
+            return {
+                "valid": False,
+                "inconclusive": False,
+                "reason": "定时巡检发现 YouTube Cookie 已失效（访问账号页被重定向至登录页）",
+            }
+        return {
+            "valid": None,
+            "inconclusive": True,
+            "reason": f"YouTube 返回非登录重定向 (HTTP {resp.status_code})，跳过不误报",
+        }
+
+    if resp.status_code in (401, 403):
+        return {
+            "valid": False,
+            "inconclusive": False,
+            "reason": f"定时巡检发现 YouTube 返回 HTTP {resp.status_code}（Cookie 可能已失效）",
+        }
+
+    if resp.status_code == 200:
+        body = resp.text or ""
+        if '"LOGGED_IN":true' in body:
+            return {"valid": True, "inconclusive": False, "reason": ""}
+        if '"LOGGED_IN":false' in body:
+            return {
+                "valid": False,
+                "inconclusive": False,
+                "reason": "定时巡检发现 YouTube Cookie 已失效（页面处于未登录状态）",
+            }
+        return {
+            "valid": None,
+            "inconclusive": True,
+            "reason": "YouTube 响应未包含明确登录标识，跳过不误报",
+        }
+
+    return {
+        "valid": None,
+        "inconclusive": True,
+        "reason": f"YouTube 巡检返回暂态 HTTP {resp.status_code}，跳过不误报",
+    }
+
+
+def _probe_bilibili_cookie(cookie_jar, proxies=None, timeout=COOKIE_PROBE_TIMEOUT_SECONDS, requester=None):
+    """通过单次轻量请求 https://api.bilibili.com/x/web-interface/nav 检测 Bilibili 登录态。"""
+    http_get = requester or requests.get
+    headers = {
+        "User-Agent": COOKIE_PROBE_USER_AGENT,
+        "Referer": "https://www.bilibili.com/",
+    }
+    try:
+        resp = http_get(
+            "https://api.bilibili.com/x/web-interface/nav",
+            cookies=cookie_jar,
+            headers=headers,
+            proxies=proxies,
+            timeout=timeout,
+        )
+    except Exception as exc:
+        return {"valid": None, "inconclusive": True, "reason": f"网络异常（跳过不误报）: {exc}"}
+
+    if resp.status_code == 412:
+        return {
+            "valid": False,
+            "inconclusive": False,
+            "reason": "定时巡检发现 Bilibili 返回 412 风控拦截，请重新登录更新 Cookie",
+        }
+
+    if resp.status_code == 200:
+        try:
+            payload = resp.json()
+        except ValueError:
+            return {"valid": None, "inconclusive": True, "reason": "Bilibili 返回非 JSON 响应，跳过不误报"}
+        code = payload.get("code")
+        is_login = (payload.get("data") or {}).get("isLogin")
+        if code == 0 and is_login is True:
+            return {"valid": True, "inconclusive": False, "reason": ""}
+        if code == -101 or is_login is False:
+            return {
+                "valid": False,
+                "inconclusive": False,
+                "reason": "定时巡检发现 Bilibili Cookie 已失效（账号处于未登录状态）",
+            }
+        return {
+            "valid": None,
+            "inconclusive": True,
+            "reason": f"Bilibili 接口返回未知状态码 {code}，跳过不误报",
+        }
+
+    return {
+        "valid": None,
+        "inconclusive": True,
+        "reason": f"Bilibili 巡检返回暂态 HTTP {resp.status_code}，跳过不误报",
+    }
+
+
+def check_site_cookie_health(config, site, logger=None, notify_fn=None, requester=None):
+    """主动检测指定已配置站点的 Cookie 是否仍然有效；仅明确失效时写入失效锁并推送 Bark。"""
+    site_id = normalize_site(site)
+    spec = get_site_spec(site_id)
+    cookie_file = config.get("YOUTUBE_COOKIE_FILE", "")
+    all_cookies = _read_existing_cookies(cookie_file)
+    site_cookies = filter_site_cookies(all_cookies, site=site_id)
+    if not site_cookies or not has_site_auth_cookies(site_cookies, site=site_id):
+        return {
+            "site": site_id,
+            "label": spec["label"],
+            "status": "skipped",
+            "reason": "未配置该站点 Cookie",
+            "notified": False,
+        }
+
+    jar = _build_requests_cookie_jar(site_cookies)
+    proxies = _get_probe_proxies(config)
+    if site_id == "bilibili":
+        probe = _probe_bilibili_cookie(jar, proxies=proxies, requester=requester)
+    else:
+        probe = _probe_youtube_cookie(jar, proxies=proxies, requester=requester)
+
+    now_ts = int(time.time())
+    if probe["valid"] is True:
+        _record_site_check_meta(config, site_id, "ok", now_ts)
+        clear_cookie_failure(config, site=site_id)
+        if logger is not None:
+            logger.info("Cookie 定时巡检通过: %s 登录态正常", spec["label"])
+        return {
+            "site": site_id,
+            "label": spec["label"],
+            "status": "ok",
+            "reason": "",
+            "notified": False,
+        }
+
+    if probe["valid"] is False:
+        _record_site_check_meta(config, site_id, "failed", now_ts)
+        notified = report_cookie_failure(
+            config,
+            reason=probe["reason"],
+            url="",
+            logger=logger,
+            notify_fn=notify_fn,
+            site=site_id,
+        )
+        if logger is not None:
+            logger.warning(
+                "Cookie 定时巡检失效: %s -> %s（Bark 已推送: %s）",
+                spec["label"],
+                probe["reason"],
+                notified,
+            )
+        return {
+            "site": site_id,
+            "label": spec["label"],
+            "status": "failed",
+            "reason": probe["reason"],
+            "notified": notified,
+        }
+
+    _record_site_check_meta(config, site_id, "inconclusive", now_ts)
+    if logger is not None:
+        logger.warning("Cookie 定时巡检暂态跳过: %s -> %s", spec["label"], probe["reason"])
+    return {
+        "site": site_id,
+        "label": spec["label"],
+        "status": "inconclusive",
+        "reason": probe["reason"],
+        "notified": False,
+    }
+
+
+def run_cookie_health_checks(config, sites=None, logger=None, notify_fn=None, requester=None):
+    """依次巡检所有已配置站点的 Cookie 有效性。"""
+    target_sites = [normalize_site(s) for s in (sites or SUPPORTED_SITES)]
+    results = {}
+    for site_id in target_sites:
+        results[site_id] = check_site_cookie_health(
+            config,
+            site=site_id,
+            logger=logger,
+            notify_fn=notify_fn,
+            requester=requester,
+        )
+    return results

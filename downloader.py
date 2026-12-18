@@ -20,8 +20,10 @@ from bark_util import bark_notify
 from config_util import (
     MOVE_STAGING_PREFIX,
     build_dated_output_template,
+    get_cookie_health_check_interval_seconds,
     get_playlist_max_items,
     get_ytdlp_config_path,
+    is_cookie_health_check_enabled,
     load_config,
 )
 from log_util import setup_logger
@@ -842,16 +844,58 @@ def start_monitor(folder):
     event_handler.resume_interrupted_downloads(folder)
     return observer
 
+COOKIE_HEALTH_CHECK_STARTUP_DELAY_SECONDS = 60
+
+
+def start_cookie_health_check_thread(stop_event=None, startup_delay=COOKIE_HEALTH_CHECK_STARTUP_DELAY_SECONDS):
+    """按配置启动后台低频 Cookie 巡检守护线程（默认每 3 小时检查一次，失效时推送 Bark）。"""
+    runtime_config = load_config()
+    if not is_cookie_health_check_enabled(runtime_config):
+        logger.info("Cookie 定时巡检未启用（ENABLE_COOKIE_HEALTH_CHECK=false）")
+        return None
+
+    interval = get_cookie_health_check_interval_seconds(runtime_config)
+    stop_signal = stop_event or threading.Event()
+
+    def _loop():
+        logger.info("Cookie 定时巡检已启动：每 %s 秒巡检一次（首次延迟 %s 秒）", interval, startup_delay)
+        if startup_delay > 0 and stop_signal.wait(startup_delay):
+            return
+        while not stop_signal.is_set():
+            current_cfg = load_config()
+            if is_cookie_health_check_enabled(current_cfg):
+                try:
+                    youtube_cookie.run_cookie_health_checks(current_cfg, logger=logger)
+                except Exception as exc:
+                    logger.warning("Cookie 定时巡检执行异常: %s", exc)
+            wait_seconds = get_cookie_health_check_interval_seconds(current_cfg)
+            if stop_signal.wait(wait_seconds):
+                return
+
+    thread = threading.Thread(
+        target=_loop,
+        name="cookie-health-check",
+        daemon=True,
+    )
+    thread.start()
+    return thread
+
+
 def main():
     """
-    程序主入口，监控 URLS_DIR 目录。
+    程序主入口，监控 URLS_DIR 目录并按配置运行后台 Cookie 定时巡检。
     """
+    stop_event = threading.Event()
     observer = start_monitor(config["URLS_DIR"])
+    start_cookie_health_check_thread(stop_event=stop_event)
     try:
         while True:
             time.sleep(1)
     except KeyboardInterrupt:
+        stop_event.set()
         observer.stop()
+    finally:
+        stop_event.set()
     observer.join()
 
 if __name__ == '__main__':

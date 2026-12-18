@@ -2943,6 +2943,29 @@ def api_cookie_status():
     return response
 
 
+@app.route('/api/cookie/check', methods=['POST'])
+def api_cookie_check():
+    auth_error = _cookie_login_auth_check()
+    if auth_error is not None:
+        return auth_error
+    req_data = request.get_json(silent=True) or {}
+    raw_site = req_data.get('site')
+    sites = None
+    if raw_site:
+        try:
+            sites = [youtube_cookie.normalize_site(raw_site)]
+        except ValueError as exc:
+            return jsonify({'success': False, 'msg': str(exc)}), 400
+    results = youtube_cookie.run_cookie_health_checks(config, sites=sites, logger=app.logger)
+    response = jsonify({
+        'success': True,
+        'results': results,
+        'cookie_status': youtube_cookie.get_cookie_status(config),
+    })
+    response.headers['Cache-Control'] = 'no-store'
+    return response
+
+
 @app.route('/api/cookie/login/session', methods=['GET'])
 def api_cookie_login_session():
     auth_error = _cookie_login_auth_check()

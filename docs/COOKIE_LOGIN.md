@@ -21,6 +21,10 @@
   "YOUTUBE_COOKIE_META_FILE": "./data/youtube_cookie_meta.json",
   "YOUTUBE_COOKIE_FAIL_LOCK_FILE": "./data/youtube_cookie_fail.lock",
   "YOUTUBE_COOKIE_ALERT_COOLDOWN_SECONDS": 43200,
+  // 后台低频巡检已保存站点的 Cookie 有效性（默认每 3 小时一次），失效时推送 Bark
+  "ENABLE_COOKIE_HEALTH_CHECK": true,
+  "COOKIE_HEALTH_CHECK_INTERVAL_SECONDS": 10800,
+  "COOKIE_HEALTH_CHECK_PROXY": "",
   "ENABLE_COOKIE_LOGIN": true,
   "COOKIE_LOGIN_SERVICE_URL": "http://cookie-login:5199",
   "COOKIE_LOGIN_INTERNAL_TOKEN": "请替换为高强度随机令牌",

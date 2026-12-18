@@ -167,6 +167,10 @@
   "YOUTUBE_COOKIE_META_FILE": "./data/youtube_cookie_meta.json",
   "YOUTUBE_COOKIE_FAIL_LOCK_FILE": "./data/youtube_cookie_fail.lock",
   "YOUTUBE_COOKIE_ALERT_COOLDOWN_SECONDS": 43200,
+  // 后台低频巡检已保存的 YouTube / Bilibili Cookie 有效性，失效时自动推送 Bark（默认每 3 小时一次）
+  "ENABLE_COOKIE_HEALTH_CHECK": false,
+  "COOKIE_HEALTH_CHECK_INTERVAL_SECONDS": 10800,
+  "COOKIE_HEALTH_CHECK_PROXY": "",
   "ENABLE_COOKIE_LOGIN": false,
   // Docker Compose 启用 cookie-login profile 时设为 http://cookie-login:5199
   "COOKIE_LOGIN_SERVICE_URL": "http://cookie-login:5199",
